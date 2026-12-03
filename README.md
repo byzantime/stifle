@@ -1,7 +1,8 @@
 # stifle
 
-Delete comments — and optionally docstrings — from a Python codebase.
-Fast, and built so it provably cannot touch anything the program can see.
+Delete comments — and optionally docstrings — from a Python codebase,
+including its `pyproject.toml`. Fast, and built so it provably cannot touch
+anything the program can see.
 
 ```console
 $ stifle format path/to/project       # strip comments and orphan strings, in place
@@ -63,6 +64,31 @@ Selecting this category (or `docstrings`) means the file must *parse*, not
 merely tokenize: a source that the running interpreter's `ast` rejects —
 one using newer syntax, say — is skipped and reported rather than
 comment-stripped.
+
+## pyproject.toml
+
+Directory walks also pick up every `pyproject.toml`, and any `.toml` file
+named explicitly on the command line is handled the same way. Only the
+`own-line` and `trailing` categories apply: an own-line comment deletes its
+whole line, a trailing comment is cut at its `#` along with the whitespace
+before it. `docstrings` and `orphan-strings` have no meaning in TOML and are
+ignored there. A `#` inside any of TOML's four string kinds is never
+touched.
+
+The safety guarantee for TOML is that the stdlib `tomllib` parses the input
+and the output to equal documents (floats compared by their exact text), and
+that every kept comment survives. A file `tomllib` rejects is skipped and
+reported. TOML files are always read as UTF-8, and `--max-doc-lines` does not
+apply to them; `--max-file-lines` does.
+
+On top of the preserve-list below, `#:schema` directives (used by taplo and
+Even Better TOML) are kept unless `--no-default-keeps` is given.
+
+### Upgrading to 2.0
+
+2.0 starts checking `pyproject.toml`: an existing `stifle check .` gate now
+fails on comments in it. Strip them with `stifle format pyproject.toml`, or
+opt out with `exclude = ["pyproject.toml"]` (or `--exclude pyproject.toml`).
 
 ## What is always preserved
 
@@ -185,7 +211,8 @@ $ echo $?
 1
 ```
 
-Directories are searched recursively for `*.py`; `.git`, `.venv`, `venv`,
+Directories are searched recursively for `*.py` and `pyproject.toml`;
+`.git`, `.venv`, `venv`,
 `__pycache__`, `build`, `dist`, `.tox`, `.nox`, `.eggs` and common tool
 caches are skipped. Explicitly named files are processed as-is.
 
@@ -256,6 +283,9 @@ assert verify(src, stripped, {"own-line", "docstrings"})  # do before persisting
 category names and `SyntaxError` / `tokenize.TokenError` on source it
 cannot process. `verify` recomputes equivalence from scratch; treat a
 `False` (or any exception) as "do not use the result".
+
+`strip_toml` and `verify_toml` take the same arguments for TOML source;
+`strip_toml` raises `tomllib.TOMLDecodeError` on invalid TOML.
 
 ## Development
 
