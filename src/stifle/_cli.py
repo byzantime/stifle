@@ -17,6 +17,7 @@ import tomllib
 from concurrent.futures import ProcessPoolExecutor
 from fnmatch import fnmatch
 from pathlib import Path
+from typing import Callable
 from typing import Iterable
 from typing import Iterator
 from typing import List
@@ -32,6 +33,8 @@ from stifle._core import docstring_violations
 from stifle._core import file_line_count
 from stifle._core import strip_source
 from stifle._core import verify
+from stifle._toml import strip_toml
+from stifle._toml import verify_toml
 
 SKIP_DIRS = frozenset(
     {
@@ -220,10 +223,17 @@ def _excluded(path: str, name: str, excludes: "Sequence[str]") -> bool:
     return any(fnmatch(path, g) or fnmatch(name, g) for g in excludes)
 
 
+def _discoverable(name: str) -> bool:
+    return name.endswith(".py") or name == "pyproject.toml"
+
+
 def _discover(
     paths: "Iterable[Path]", excludes: "Sequence[str]"
 ) -> "Tuple[List[str], List[str]]":
-    """Return (python files, missing arguments), sorted and deduplicated."""
+    """Return (files, missing arguments), sorted and deduplicated.
+
+    A directory walk collects ``*.py`` files and every ``pyproject.toml``.
+    """
     files = set()
     missing = []
     for root in paths:
@@ -237,7 +247,7 @@ def _discover(
                 )
                 for name in filenames:
                     full = os.path.join(dirpath, name)
-                    if name.endswith(".py") and not _excluded(
+                    if _discoverable(name) and not _excluded(
                         full, name, excludes
                     ):
                         files.add(full)
@@ -285,17 +295,30 @@ def _read_source(path: str) -> "Tuple[str, str]":
     return raw.decode(encoding), encoding
 
 
+def _read_toml_source(path: str) -> "Tuple[str, str]":
+    """Read *path* as UTF-8, the only encoding TOML allows."""
+    return Path(path).read_bytes().decode("utf-8"), "utf-8"
+
+
+def _is_toml(path: str) -> bool:
+    return path.endswith(".toml")
+
+
 def _verified(
-    src: str, stripped: str, cfg: _Config, keep: "Optional[Pattern[str]]"
+    src: str,
+    stripped: str,
+    cfg: _Config,
+    keep: "Optional[Pattern[str]]",
+    check: "Callable[..., bool]" = verify,
 ) -> bool:
-    """Whether *stripped* passes the gate.  *keep* is the compiled cfg.keep.
+    """Whether *stripped* passes the gate *check*.  *keep* is cfg.keep compiled.
 
     It must be the very pattern the strip used, or the two sides disagree
     about which comments were deletable.
     """
     try:
         return bool(
-            verify(
+            check(
                 src,
                 stripped,
                 cfg.targets,
@@ -367,21 +390,65 @@ def _finish(
 
 
 def _process_one(cfg: _Config, path: str) -> Result:
+    toml = _is_toml(path)
     path = os.path.realpath(path)
     try:
-        src, encoding = _read_source(path)
+        src, encoding = (_read_toml_source if toml else _read_source)(path)
     except (OSError, SyntaxError, UnicodeDecodeError, LookupError) as exc:
         return Result(path, SKIPPED, "cannot read: %s" % exc)
     if src.count("\r") != src.count("\r\n"):
         return Result(path, SKIPPED, "lone-CR line endings are not supported")
     length_violations = _length_violation_lines(cfg, path, src)
-    result = _process_source(cfg, path, src, encoding)
+    process = _process_toml if toml else _process_source
+    result = process(cfg, path, src, encoding)
     return result._replace(length_violations=length_violations)
+
+
+def _compiled_keep(cfg: _Config) -> "Optional[Pattern[str]]":
+    return re.compile(cfg.keep) if cfg.keep is not None else None
+
+
+def _process_toml(cfg: _Config, path: str, src: str, encoding: str) -> Result:
+    """Strip, verify and write TOML *src*, already read from *path*."""
+    keep = _compiled_keep(cfg)
+    try:
+        stripped = strip_toml(
+            src, cfg.targets, keep, default_keeps=cfg.default_keeps
+        )
+    except tomllib.TOMLDecodeError as exc:
+        return Result(path, SKIPPED, "cannot parse: %s" % exc)
+    except Exception as exc:
+        return Result(path, FAILED, "internal error: %r" % exc)
+    return _conclude(cfg, path, src, stripped, encoding, (), keep, verify_toml)
+
+
+def _conclude(
+    cfg: _Config,
+    path: str,
+    src: str,
+    stripped: str,
+    encoding: str,
+    violations: "Tuple[str, ...]",
+    keep: "Optional[Pattern[str]]",
+    check: "Callable[..., bool]",
+) -> Result:
+    """Report *stripped* unchanged, or verify it with *check* and finish."""
+    if stripped == src:
+        return Result(path, UNCHANGED, None, None, violations)
+    if not _verified(src, stripped, cfg, keep, check):
+        return Result(
+            path,
+            FAILED,
+            "verification failed; file left untouched",
+            None,
+            violations,
+        )
+    return _finish(cfg, path, src, stripped, encoding, violations)
 
 
 def _process_source(cfg: _Config, path: str, src: str, encoding: str) -> Result:
     """Strip, verify and write *src*, already read from *path*."""
-    keep = re.compile(cfg.keep) if cfg.keep is not None else None
+    keep = _compiled_keep(cfg)
     try:
         violations = _doc_violation_lines(cfg, path, src)
     except SyntaxError as exc:
@@ -396,17 +463,9 @@ def _process_source(cfg: _Config, path: str, src: str, encoding: str) -> Result:
         return Result(
             path, FAILED, "internal error: %r" % exc, None, violations
         )
-    if stripped == src:
-        return Result(path, UNCHANGED, None, None, violations)
-    if not _verified(src, stripped, cfg, keep):
-        return Result(
-            path,
-            FAILED,
-            "verification failed; file left untouched",
-            None,
-            violations,
-        )
-    return _finish(cfg, path, src, stripped, encoding, violations)
+    return _conclude(
+        cfg, path, src, stripped, encoding, violations, keep, verify
+    )
 
 
 def _run(cfg: _Config, files: "List[str]", jobs: int) -> "Iterator[Result]":
@@ -513,7 +572,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "(after code on the same line), orphan-strings (a bare string "
         "statement after an assignment — a docstring that is not one), "
         "docstrings. Default selection: --delete own-line trailing "
-        "orphan-strings. Files are rewritten in place, atomically, and only "
+        "orphan-strings. pyproject.toml files are stripped too: only the "
+        "own-line and trailing categories apply to them. Files are "
+        "rewritten in place, atomically, and only "
         "when the result provably preserves the program; anything that "
         "cannot be proven safe is left untouched and reported.",
     )
@@ -709,7 +770,7 @@ def main(argv: "Optional[Sequence[str]]" = None) -> int:
     for path in missing:
         print("stifle: no such file or directory: %s" % path, file=sys.stderr)
     if not files:
-        print("stifle: no Python files found", file=sys.stderr)
+        print("stifle: no files found", file=sys.stderr)
         return 2 if missing else 0
 
     checking = not ns.fix if command == "check" else bool(ns.check)

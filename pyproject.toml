@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "stifle"
-version = "1.2.0"
-description = "Strip comments (and optionally docstrings) from Python code — fast, and provably incapable of touching anything else."
+version = "2.0.0"
+description = "Strip comments (and optionally docstrings) from Python code and pyproject.toml — fast, and provably incapable of touching anything else."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
-keywords = ["comments", "docstrings", "strip", "cleanup", "source"]
+keywords = ["comments", "docstrings", "strip", "cleanup", "source", "toml"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
@@ -44,38 +44,19 @@ line-length = 80
 target-version = "py312"
 
 [tool.ruff.lint]
-# E/F/I/C90 are the baseline. The rest are named rule-by-rule rather than by
-# family: each one below was measured against this codebase, every finding it
-# had was fixed, and it earns its place by catching a way agent-written code
-# goes wrong that review reliably misses.
 select = [
     "E",
     "F",
     "I",
     "C90",
-    # Detached asyncio task nobody holds a reference to. The garbage collector
-    # may cancel it mid-flight; this is the same bug class as the post-run write
-    # race, and it is invisible until a task silently doesn't happen.
     "RUF006",
-    # Closure over a loop variable. Reads correct, runs with the last
-    # iteration's value.
     "B023",
-    # try/except/pass with no logging, i.e. precisely where a failure needs to
-    # be findable.
     "S110",
-    # Re-raise inside except without `from`, which drops the original traceback.
     "B904",
-    # Module-level global rebound at runtime. In a suite that shares one process
-    # across the whole session, this is where cross-test leaks come from.
     "PLW0603",
-    # Mutable class attribute with no ClassVar: shared state that reads as a
-    # per-instance default.
     "RUF012",
-    # zip() with no strict=, so a length mismatch silently truncates.
     "B905",
-    # noqa that no longer suppresses anything — a stale claim about the code.
     "RUF100",
-    # try/except/pass that contextlib.suppress states more directly.
     "SIM105",
 ]
 ignore = ["F402"]

@@ -1,5 +1,7 @@
 """stifle — delete comments (and optionally docstrings) from Python code.
 
+``strip_toml``/``verify_toml`` do the same for ``pyproject.toml``.
+
 Library use::
 
     from stifle import ALL_TARGETS, strip_source, verify
@@ -20,8 +22,10 @@ from stifle._core import docstring_violations
 from stifle._core import file_line_count
 from stifle._core import strip_source
 from stifle._core import verify
+from stifle._toml import strip_toml
+from stifle._toml import verify_toml
 
-__version__ = "1.2.0"
+__version__ = "2.0.0"
 
 __all__ = [
     "OWN_LINE",
@@ -32,6 +36,8 @@ __all__ = [
     "TARGETS",
     "strip_source",
     "verify",
+    "strip_toml",
+    "verify_toml",
     "DEFAULT_KEEPS",
     "DocstringViolation",
     "docstring_violations",

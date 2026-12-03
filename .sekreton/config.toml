@@ -10,7 +10,7 @@ run = "uv run ruff check ."
 run = "uv run ruff format --check ."
 
 [jobs.stifle]
-run = "uv run stifle check src tests"
+run = "uv run stifle check src tests pyproject.toml"
 
 [jobs.pytest]
 run = "uv run pytest"
